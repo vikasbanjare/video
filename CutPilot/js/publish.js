@@ -10,6 +10,7 @@
   'use strict';
   function $(id) { return document.getElementById(id); }
   function K() { return window.CPKit || null; }
+  var TITLE_MAX = 100, DESC_MAX = 5000, TAGS_MAX = 500;    // YouTube's own limits
 
   /* The words, short enough for one AI call: every line when they fit, else
      evenly spread lines from the whole video (never just the start). */
@@ -52,6 +53,25 @@
   function normalize(r) {
     r = parseReply(r) || {};
     function strs(a, n) { return (Array.isArray(a) ? a : []).map(function (x) { return String(x || '').trim(); }).filter(Boolean).slice(0, n); }
+    // YouTube refuses a title or description with < or > in it, and a title
+    // over 100 characters (YouTube Data API limits), so neither is offered
+    function clean(t) { return String(t || '').replace(/[<>]/g, '').replace(/\s+$/, ''); }
+    var titles = strs(r.titles, 3).map(function (t) {
+      t = clean(t).trim();
+      if (t.length <= TITLE_MAX) return t;
+      var cut = t.slice(0, TITLE_MAX), sp = cut.lastIndexOf(' ');
+      return (sp > TITLE_MAX * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:–—-]+$/, '');
+    }).filter(Boolean);
+    // YouTube's tag box holds 500 characters: commas count, and a tag with a
+    // space counts its two quotes — tags past that are dropped, not cut
+    var tagList = [], tagLen = 0;
+    strs(r.tags, 15).forEach(function (t) {
+      t = t.replace(/[<>,]/g, '').trim();
+      if (!t || t.length > 100) return;
+      var add = t.length + (/\s/.test(t) ? 2 : 0) + (tagList.length ? 1 : 0);
+      if (tagLen + add > TAGS_MAX) return;
+      tagList.push(t); tagLen += add;
+    });
     // one clean #word each: no "#", "##" or "# !" with nothing in it, no
     // punctuation or danda inside, no repeats (the AI's list had all three)
     var seenTag = {};
@@ -60,16 +80,26 @@
     }).filter(function (h) {
       var k = h.toLowerCase(); if (!h || seenTag[k]) return false; seenTag[k] = 1; return true;
     }).slice(0, 8).map(function (h) { return '#' + h; });
-    return { titles: strs(r.titles, 3), description: String(r.description || '').trim(), hashtags: tags,
-             tags: strs(r.tags, 15), pinned: String(r.pinned || '').trim() };
+    return { titles: titles, description: clean(r.description).trim(), hashtags: tags,
+             tags: tagList, pinned: String(r.pinned || '').trim() };
   }
 
   /* The full description to paste: the AI's text, the chapters, the hashtags. */
+  /* YouTube's description box takes 5,000 characters. The chapters and
+     hashtags always go in whole (chapters only count when every line is
+     there); the AI's text is shortened, at a sentence where it can be. */
   function fullDescription(kit, chapters) {
-    var parts = [kit.description];
-    if (chapters) parts.push('Chapters\n' + chapters);
-    if (kit.hashtags.length) parts.push(kit.hashtags.join(' '));
-    return parts.filter(Boolean).join('\n\n');
+    var tail = [];
+    if (chapters) tail.push('Chapters\n' + String(chapters).replace(/[<>]/g, ''));
+    if (kit.hashtags.length) tail.push(kit.hashtags.join(' '));
+    var desc = String(kit.description || '');
+    var room = DESC_MAX - tail.join('\n\n').length - (tail.length && desc ? 2 : 0);
+    if (desc.length > room) {
+      var cut = desc.slice(0, Math.max(0, room - 1)), end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('\n'), cut.lastIndexOf('। '));
+      desc = (end > room * 0.5 ? cut.slice(0, end + 1) : cut + '…').trim();
+    }
+    var out = [desc].concat(tail).filter(Boolean).join('\n\n');
+    return out.length > DESC_MAX ? out.slice(0, DESC_MAX) : out;
   }
 
   function chaptersText() {
