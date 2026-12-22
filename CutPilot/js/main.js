@@ -973,6 +973,18 @@
     var cp, fs, path; try { cp = nodeReq('child_process'); fs = nodeReq('fs'); path = nodeReq('path'); } catch (e) { return Promise.reject(e); }
     try { fs.mkdirSync(path.dirname(target), { recursive: true }); } catch (e) {}
     var part = target + '.part', TRIES = 4, what = opts.what || 'the file', expectBytes = opts.expectBytes || 0;
+    // opts.sha256: keep the file only if it is exactly that one (a program or
+    // installer Pulse is about to run): anything else is thrown away, said plainly
+    if (opts.sha256) {
+      var shaWant = String(opts.sha256).toLowerCase(), validBefore = opts.valid;
+      var o2 = {}, ok2; for (ok2 in opts) if (opts.hasOwnProperty(ok2)) o2[ok2] = opts[ok2];
+      o2.valid = function (f) {
+        if (validBefore && !validBefore(f)) return false;
+        try { return nodeReq('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex') === shaWant; } catch (eH) { return false; }
+      };
+      o2.invalidWhy = opts.invalidWhy || 'the file that came down is not the expected one (its SHA-256 didn’t match), so it wasn’t kept';
+      opts = o2;
+    }
     var sizeOf = function (f) { try { return fs.statSync(f).size; } catch (e) { return 0; } };
     var whole = function (n) { return expectBytes ? n >= expectBytes * 0.97 : n > (opts.minBytes != null ? opts.minBytes : 1e6); };
     var stopped = function () { return !!opts.stoppable && trStopped(); };
