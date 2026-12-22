@@ -112,7 +112,12 @@
   // it off — §2a/2d bar it from paid software without Corridor's written
   // agreement. Quick key (Premiere's Ultra Key) and Cut out stay either way.
   var PRO_KEY = true; /*@@CP_PROKEY@@*/
-  var CK_REPO = 'https://github.com/nikopueringer/CorridorKey2.0/archive/refs/heads/main.zip';
+  // One fixed CorridorKey commit, like utils3d below. It was the `main` branch,
+  // which does not exist (the repository's branch is `master`): every new Pro
+  // key set-up stopped at a 404 (checked 2026-12-22). A commit also means the
+  // code Pulse runs is the code it was tested with, not whatever lands next.
+  var CK_COMMIT = '485f5e9ab759ead6138cc990776184b59d6ea971';
+  var CK_REPO = 'https://github.com/nikopueringer/CorridorKey2.0/archive/' + CK_COMMIT + '.zip';
   var CK_UTILS3D = 'https://github.com/EasternJournalist/utils3d/archive/83bfa5bda008803f6521ce9547f94023b8afeddd.zip';
   function ckPaths(kit) {
     var p = kit.nodeReq('path'), os = kit.nodeReq('os'), win = process.platform === 'win32';
@@ -159,7 +164,7 @@
       var zip = P.dir + '.zip', parent = P.p.dirname(P.dir);
       return kit.resumableDownload(CK_REPO, zip, { what: 'CorridorKey', minBytes: 1e4 })
         .then(function () { return spawnSay('tar', ['-xf', zip, '-C', parent], null, 'unpacking CorridorKey'); })
-        .then(function () { fs.renameSync(P.p.join(parent, 'CorridorKey2.0-main'), P.dir); try { fs.unlinkSync(zip); } catch (eZ) {} });
+        .then(function () { fs.renameSync(P.p.join(parent, 'CorridorKey2.0-' + CK_COMMIT), P.dir); try { fs.unlinkSync(zip); } catch (eZ) {} });
     }).then(function () {
       if (fs.existsSync(P.py)) return;
       say('⬇️ Pro key 3/5: a private Python for it…');
@@ -311,7 +316,9 @@
      the living-room presenter: background fully gone, hair clean on white,
      black and magenta, under 0.25% change between frames, ~1.6 s a frame. */
   var RA_SAM = 'https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt', RA_SAM_BYTES = 323606802;
-  var RA_SAM_CODE = 'sam-2 @ https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip';
+  // SAM 2's code at one fixed commit (main on 2026-12-22): main moves, and a
+  // change there would land in every new set-up untested
+  var RA_SAM_CODE = 'sam-2 @ https://github.com/facebookresearch/sam2/archive/2b90b9f5ceec907a1c18123530e92e794ad901a4.zip';
   function raPaths(kit) {
     var p = kit.nodeReq('path'), os = kit.nodeReq('os'), win = process.platform === 'win32';
     var dir = p.join(os.homedir(), '.cutpilot', 'matte');

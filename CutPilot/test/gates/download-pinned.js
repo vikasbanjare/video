@@ -8,6 +8,9 @@
  *   C. the uv installer (Studio restore, Pro key) comes from one fixed
  *      release, never "latest", and every archive it can pick has a
  *      well-formed SHA-256.
+ *   D. code Pulse fetches from GitHub and runs (CorridorKey, SAM 2) is one
+ *      fixed commit, never a moving branch — CorridorKey's was "main", a
+ *      branch that does not exist, so every new Pro key set-up hit a 404.
  */
 'use strict';
 const fs = require('fs');
@@ -64,6 +67,13 @@ const BYTES = 1500000;
      names.every(n => uv.pins && /^[0-9a-f]{64}$/.test(uv.pins[n])) ? ok : bad)('C. uv comes from one fixed release (' + uv.base + ') with a SHA-256 for every archive', JSON.stringify(uv));
     const studio = fs.readFileSync(path.join(__dirname, '..', '..', 'js', 'studio.js'), 'utf8');
     (!/astral-sh\/uv\/releases\/latest/.test(studio) ? ok : bad)('C. no "latest" uv download is left in Studio sound');
+    const js = fs.readdirSync(path.join(__dirname, '..', '..', 'js')).filter(f => /\.js$/.test(f))
+      .map(f => [f, fs.readFileSync(path.join(__dirname, '..', '..', 'js', f), 'utf8')]);
+    const moving = [];
+    js.forEach(([f, t]) => { (t.match(/https:\/\/github\.com\/[^'"\s]*(?:refs\/heads\/|releases\/latest\/)[^'"\s]*/g) || []).forEach(u => moving.push(f + ': ' + u)); });
+    (!moving.length ? ok : bad)('D. nothing is fetched from a moving GitHub branch or "latest" release', moving.join('\n      '));
+    const gs = js.find(([f]) => f === 'greenscreen.js')[1];
+    (/CK_COMMIT = '[0-9a-f]{40}'/.test(gs) && /CorridorKey2\.0-' \+ CK_COMMIT/.test(gs) ? ok : bad)('D. CorridorKey is one commit, and its unpacked folder is looked for under that commit\'s name');
   } finally { await P.close(); }
   if (failed) { console.log('PINNED DOWNLOADS: ' + failed + ' failed'); process.exit(1); }
   console.log('PINNED DOWNLOADS: only the expected programs are kept ✓');
