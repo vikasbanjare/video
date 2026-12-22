@@ -11,6 +11,10 @@
  *   B. a file that comes down cut short is never used as the model;
  *   C. a site that can't be reached: no pointless retries, a plain reason,
  *      and the same download opened in the browser (Pulse looks in Downloads).
+ *   D. a model with a published fingerprint is kept only when the whole file
+ *      matches it (checked in the background); a damaged one is fetched once
+ *      more, then refused with a plain reason — never four 3 GB downloads;
+ *   E. every model Pulse can pick has its fingerprint in the table.
  */
 'use strict';
 const fs = require('fs');
@@ -48,6 +52,8 @@ const bad = (m, d) => { failed++; console.log('  ✗ ' + m + (d ? '\n      ' + d
   const P = await L.launchPanel({ env });
   if (P.skip) { console.log('  ? ' + P.skip + ' — skipped'); process.exit(2); }
   P.bridge.state.alias = { curl: curl, open: open };
+  P.bridge.state.crypto = true;
+  const ZERO2M = require('crypto').createHash('sha1').update(Buffer.alloc(2000000)).digest('hex');
   const models = path.join(env.homedir, '.cutpilot', 'models');
   async function run(mode, name) {
     fs.writeFileSync(path.join(log, 'mode'), mode);
@@ -74,7 +80,26 @@ const bad = (m, d) => { failed++; console.log('  ✗ ' + m + (d ? '\n      ' + d
     x = await run('nohost', 'ggml-c.bin');
     (x.r.error && x.curls.length === 1 && /can’t reach/.test(x.r.error) && /browser/.test(x.r.error) && x.opens.length === 1 && /huggingface\.co\/.*ggml-c\.bin/.test(x.opens[0]) && x.size === -1 ? ok : bad)(
       'C. a site that can’t be reached: one try, a plain reason, the download opened in the browser', JSON.stringify(x));
+    // D: the fake site serves 2 MB of zeros (the 'drop' mode, whole)
+    await P.page.evaluate((t) => window.CP_DEBUG_EXT.sync.setModelSha(t), { 'ggml-d.bin': ZERO2M, 'ggml-e.bin': '0'.repeat(40) });
+    x = await run('drop', 'ggml-d.bin');
+    (x.r.ok && x.size === 2000000 && x.part === -1 ? ok : bad)('D. a model matching its fingerprint is kept', JSON.stringify(x));
+    x = await run('drop', 'ggml-e.bin');
+    (x.r.error && x.size === -1 && x.part === -1 && /fingerprint/.test(x.r.error) && x.curls.length <= 3 ? ok : bad)(
+      'D. a model that doesn’t match is refused with a plain reason after one more try (' + x.curls.length + ' curl runs)', JSON.stringify(x).slice(0, 400));
+    await P.page.evaluate(() => window.CP_DEBUG_EXT.sync.setModelSha(null));
   } finally { await P.close(); }
+  // E: the shipped table covers every size and language the picker can ask for
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'js', 'main.js'), 'utf8');
+  const tbl = /var MODEL_SHA1 = \{([\s\S]*?)\};/.exec(src);
+  const sizes = /var WHISPER_MB = \{([^}]*)\}/.exec(src);
+  const want = [];
+  (sizes ? sizes[1].match(/'([a-z0-9._-]+)':/g) : []).map(q => q.replace(/[':]/g, '')).forEach(q => {
+    want.push('ggml-' + q + '.bin');
+    if (/^(tiny|base|small|medium)$/.test(q)) want.push('ggml-' + q + '.en.bin');
+  });
+  const missing = want.filter(n => !tbl || !new RegExp("'" + n.replace(/\./g, '\\.') + "':\\s*'[0-9a-f]{40}'").test(tbl[1]));
+  (want.length >= 10 && !missing.length ? ok : bad)('E. every speech model Pulse can download has its fingerprint (' + want.length + ' models)', missing.join(', '));
   if (failed) { console.log('MODEL DOWNLOAD: ' + failed + ' failed'); process.exit(1); }
   console.log('MODEL DOWNLOAD: survives drops, says what to do ✓');
 })().catch(e => { console.log('  ✗ harness ran without throwing\n      ' + (e && e.stack)); process.exit(1); });

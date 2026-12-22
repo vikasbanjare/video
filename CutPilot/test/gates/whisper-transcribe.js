@@ -24,6 +24,12 @@ const CPCaptions = require(path.join(DIR, 'js', 'captions.js'));
 const E = require('./voices-lib/engine');
 
 const HF = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/';
+// the fingerprints the panel checks its model downloads against (MODEL_SHA1 in
+// main.js): the real files from Hugging Face must match them, or every new
+// "On this computer" set-up would refuse its model
+const MAIN = fs.readFileSync(path.join(DIR, 'js', 'main.js'), 'utf8');
+const pinned = (n) => { const m = new RegExp("'" + n.replace(/\./g, '\\.') + "':\\s*'([0-9a-f]{40})'").exec(MAIN); return m ? m[1] : null; };
+const sha1Of = (f) => require('crypto').createHash('sha1').update(fs.readFileSync(f)).digest('hex');
 let failed = 0;
 const report = (ok, msg) => { if (!ok) failed++; console.log('  ' + (ok ? '✓' : '✗') + ' ' + msg); };
 const plain = (t) => String(t).toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -33,6 +39,7 @@ console.log('free speech engine transcribes (' + DIR + ')');
   let jfk, tiny;
   try { jfk = await E.cached(V, E.JFK.url); } catch (e) { E.skip('could not fetch the speech sample (' + e.message.slice(0, 120) + ')'); }
   try { tiny = await E.cached(V, HF + 'ggml-tiny.bin'); } catch (e) { E.skip('the model host (Hugging Face) can’t be reached here (' + e.message.slice(0, 120) + ')'); }
+  report(sha1Of(tiny) === pinned('ggml-tiny.bin'), 'ggml-tiny.bin from Hugging Face matches the fingerprint the panel checks (' + sha1Of(tiny).slice(0, 12) + '…)');
   const w = await E.whisperSetUp(V);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-whisper-run-'));
   try {
@@ -59,6 +66,7 @@ console.log('free speech engine transcribes (' + DIR + ')');
     let turbo = null;
     try { turbo = await E.cached(V, HF + 'ggml-large-v3-turbo-q5_0.bin'); } catch (e) { report(false, 'large-v3-turbo (q5_0) could not be fetched: ' + e.message.slice(0, 120)); }
     if (turbo) {
+      report(sha1Of(turbo) === pinned('ggml-large-v3-turbo-q5_0.bin'), 'ggml-large-v3-turbo-q5_0.bin from Hugging Face matches the fingerprint the panel checks');
       const tb = run(turbo, 'auto', false);
       report(tb.status === 0 && tb.text.indexOf(PHRASE) >= 0,
         'large-v3-turbo (q5_0) loads in this engine and hears it, language on Auto: “' + tb.text.slice(0, 90) + '…” (' + tb.sec.toFixed(1) + ' s)' +

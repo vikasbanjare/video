@@ -953,10 +953,48 @@
       return true;
     } catch (e) { return false; }
   }
+  /* Each speech model's SHA-1, as whisper.cpp publishes it (models/README.md,
+     checked 2026-12-22). A download is kept only if it is that whole file:
+     before, a file that stopped up to ~5% short was kept as the model and the
+     transcript came out wrong or not at all. A model with no entry here is
+     kept on its size, as before. */
+  var MODEL_SHA1 = {
+    'ggml-tiny.bin': 'bd577a113a864445d4c299885e0cb97d4ba92b5f',   'ggml-tiny.en.bin': 'c78c86eb1a8faa21b369bcd33207cc90d64ae9df',
+    'ggml-base.bin': '465707469ff3a37a2b9b8d8f89f2f99de7299dac',   'ggml-base.en.bin': '137c40403d78fd54d454da0f9bd998f78703390c',
+    'ggml-small.bin': '55356645c2b361a969dfd0ef2c5a50d530afd8d5',  'ggml-small.en.bin': 'db8a495a91d927739e50b3fc1cc4c6b8f6c2d022',
+    'ggml-medium.bin': 'fd9727b6e1217c2f614f9b698455c4ffd82463b4', 'ggml-medium.en.bin': '8c30f0e44ce9560643ebd10bbe50cd20eafd3723',
+    'ggml-large-v3.bin': 'ad82bf6a9043ceed055076d0fd39f5f186ff8062',
+    'ggml-large-v3-turbo.bin': '4af2b29d7ec73d781377bfd1758ca957a807e941',
+    'ggml-large-v3-turbo-q5_0.bin': 'e050f7970618a659205450ad97eb95a18d69c9ee'
+  };
+  var _modelShaTest = null;   // the self-test's own table
+  /* A file's hash without freezing the panel: read in pieces, a pause for the
+     panel between them. Resolves to the hex digest, or null if it can't read. */
+  function hashFileAsync(file, alg) {
+    return new Promise(function (resolve) {
+      var crypto, fs;
+      try { crypto = nodeReq('crypto'); fs = nodeReq('fs'); } catch (e) { return resolve(null); }
+      var h;
+      try { h = crypto.createHash(alg); } catch (eH) { return resolve(null); }
+      if (typeof fs.createReadStream === 'function') {
+        var rs;
+        try { rs = fs.createReadStream(file, { highWaterMark: 4 << 20 }); } catch (eS) { return resolve(null); }
+        rs.on('data', function (d) { h.update(d); });
+        rs.on('error', function () { resolve(null); });
+        rs.on('end', function () { try { resolve(h.digest('hex')); } catch (eD) { resolve(null); } });
+        return;
+      }
+      // no streams (the self-test's bridge): the whole file at once
+      try { resolve(h.update(fs.readFileSync(file)).digest('hex')); } catch (eR) { resolve(null); }
+    });
+  }
   function downloadModel(name, target, expectBytes) {
     var what = WHITE_LABEL ? 'the speech model' : name;
+    var sha1 = (_modelShaTest || MODEL_SHA1)[name] || null;
     return resumableDownload(MODEL_URL + name, target, {
       what: what, expectBytes: expectBytes, kind: 'model_download', diagKey: 'asr', stoppable: true,
+      verify: sha1 ? function (f) { return hashFileAsync(f, 'sha1').then(function (got) { return got === sha1; }); } : null,
+      invalidWhy: 'the file that came down was damaged or incomplete (its fingerprint didn’t match), so it wasn’t kept',
       afterBrowser: 'let it save to Downloads, then tap Transcribe again (Pulse finds it there).',
       orElse: ' Or pick ☁️ cloud under Speech accuracy.'
     });
@@ -1012,16 +1050,24 @@
         p.on('error', function (e) { clearInterval(tick); resolve({ code: -1, err: String(e && e.message || e) }); });
         p.on('close', function (code) { clearInterval(tick); resolve({ code: code, err: err }); });
       }).then(function (r) {
+        // opts.verify(file) → Promise<bool>: a check too slow to run while the
+        // panel waits (a 3 GB speech model's fingerprint), done in the background
+        if (r.code !== 0 || !opts.verify || stopped() || !whole(sizeOf(part)) || (opts.valid && !opts.valid(part))) return r;
+        if (opts.onProgress) { try { opts.onProgress(Math.round(sizeOf(part) / 1e6), expectBytes ? Math.round(expectBytes / 1e6) : 0, k, 'checking the download'); } catch (eP0) {} }
+        else setTranscriptBar('', '🔎', 'Checking ' + what + ' is complete and undamaged…', null);
+        return Promise.resolve().then(function () { return opts.verify(part); }).then(function (good) { r.verified = !!good; return r; }, function () { r.verified = false; return r; });
+      }).then(function (r) {
         if (r.code === -2 || stopped()) throw trStopError();
-        if (r.code === 0 && whole(sizeOf(part)) && (!opts.valid || opts.valid(part))) {
+        if (r.code === 0 && whole(sizeOf(part)) && (!opts.valid || opts.valid(part)) && r.verified !== false) {
           try { fs.renameSync(part, target); } catch (eR) { throw new Error('couldn’t save ' + what + ': ' + eR.message); }
           return target;
         }
         // 33: the site won't resume — start the file again; 416: already past the end
         if (r.code === 33 || /416/.test(r.err)) { try { fs.unlinkSync(part); } catch (eU) {} }
         // a whole-size file that is not what was asked for (an error page): start again
-        if (r.code === 0 && whole(sizeOf(part)) && opts.valid) { r.badFile = true; try { fs.unlinkSync(part); } catch (eV) {} }
-        var giveUp = r.code === -1 || r.code === 6 || r.code === 23 || (r.code === 22 && !/(5\d\d|429)/.test(r.err));
+        if (r.code === 0 && whole(sizeOf(part)) && (opts.valid || r.verified === false)) { r.badFile = true; try { fs.unlinkSync(part); } catch (eV) {} }
+        var giveUp = r.code === -1 || r.code === 6 || r.code === 23 || (r.code === 22 && !/(5\d\d|429)/.test(r.err)) ||
+          (r.verified === false && k >= 1);   // a big file that came down damaged twice: say so, don't fetch it two more times
         if (giveUp || k + 1 >= TRIES) {
           var why = r.code === 0 ? (r.badFile ? (opts.invalidWhy || 'the file that came down wasn’t the right one') : 'the file came down incomplete') : r.code === -1 ? 'curl couldn’t run (' + r.err + ')' : curlWhy(r.code, r.err, url);
           var opened = !opts.noBrowser && openInBrowser(url);
@@ -11649,6 +11695,7 @@
       findTranscript: findTranscript,
       translate: function (code, name) { translateTranscript(code, name); },
       proofread: function () { cleanupTranscript(); },
+      setModelSha: function (t) { _modelShaTest = t || null; },
       downloadModel: function (name, target, bytes) { return downloadModel(name, target, bytes).then(function (f) { return { ok: f }; }, function (e) { return { error: e.message }; }); },
       // the audio engine set-up, as the Settings button runs it (bytes, sha256: the file the test serves)
       setUpAudioEngine: function (bytes, sha256) {
