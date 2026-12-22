@@ -569,52 +569,6 @@ function CP_qeSequence() {
   return qseq;
 }
 
-function CP_razorAllTracksAt(qseq, sec, fps, dropFrame) {
-  var tc = CP_timecode(sec, fps, dropFrame);
-  var t, track;
-  for (t = 0; t < qseq.numVideoTracks; t++) {
-    track = qseq.getVideoTrackAt(t);
-    try { track.razor(tc); } catch (e1) {}
-  }
-  for (t = 0; t < qseq.numAudioTracks; t++) {
-    track = qseq.getAudioTrackAt(t);
-    try { track.razor(tc); } catch (e2) {}
-  }
-}
-
-function CP_deleteClipsInRange(qseq, startSec, endSec, ripple) {
-  var eps = 0.001;
-  var removed = 0;
-  var groups = [
-    { count: qseq.numVideoTracks, get: function (i) { return qseq.getVideoTrackAt(i); } },
-    { count: qseq.numAudioTracks, get: function (i) { return qseq.getAudioTrackAt(i); } }
-  ];
-  for (var g = 0; g < groups.length; g++) {
-    for (var t = 0; t < groups[g].count; t++) {
-      var track = groups[g].get(t);
-      for (var i = track.numItems - 1; i >= 0; i--) {
-        var item = track.getItemAt(i);
-        if (!item) continue;
-        var s = item.start.secs, e = item.end.secs;
-        // Decide membership by the clip's MIDPOINT, not exact edges. track.razor()
-        // snaps each cut to the nearest FRAME (~33ms @30fps), so the isolated
-        // piece's start/end land a few ms outside the requested [start,end];
-        // the old "fully inside within 1ms" test then matched NOTHING, so the
-        // razor fired but the delete removed zero clips (repeated-take + in-place
-        // silence cuts silently did nothing). Razoring at both bounds isolates the
-        // target piece, so its midpoint is solidly inside the span while every
-        // kept neighbour's midpoint is outside — robust to frame snapping.
-        var mid = (s + e) / 2;
-        if (mid > startSec + eps && mid < endSec - eps) {
-          var isEmpty = (item.type === 'Empty');
-          try { item.remove(ripple ? 1 : 0, 0); if (!isEmpty) removed++; } catch (eRem) {}
-        }
-      }
-    }
-  }
-  return removed;
-}
-
 /* Merge overlapping or touching ranges so the razor/ripple never double-cuts the
    same spot (overlaps were a source of stray gaps + abrupt cuts). */
 function CP_mergeRanges(ranges) {
@@ -1681,58 +1635,6 @@ function CP_setInOut(argsJson) {
     // it used to answer "ok" even when Premiere refused both - the export then ran on the old In/Out
     if (bad) return CP_fail('Premiere would not set the In/Out points.');
     return CP_ok({ start: args.start, end: args.end });
-  } catch (e) { return CP_fail(e.message); }
-}
-
-/*
- * Extract one highlight as its own short. Clones the active sequence (original
- * untouched), trims the clone down to [start,end], then — if a target ratio is
- * given — runs Premiere's real Auto Reframe (subject tracking) to produce the
- * vertical/square sequence. argsJson: { start, end, name, ratio:{num,den}|null }.
- */
-function CP_makeShort(argsJson) {
-  try {
-    var args = JSON.parse(argsJson);
-    var seq = CP_activeSequence();
-    var name = args.name || ('Short ' + (Math.round((args.start || 0))) + 's');
-
-    var work = null;
-    try { work = seq.clone(); } catch (eC) {}
-    if (!work) {                                  // some builds don't return the clone
-      try { seq.clone(); } catch (eC2) {}
-      work = app.project.activeSequence;          // …but it usually becomes findable
-    }
-    if (!work) return CP_fail('Could not duplicate the sequence to build the short.');
-    // Sequence.clone() returns true, not the copy: `work` was then `true`, nothing
-    // was activated, and the razor below ran on the ORIGINAL (found by audit).
-    // Without a real, different sequence to cut, stop here.
-    if (work === true || !work.sequenceID || String(work.sequenceID) === String(seq.sequenceID)) {
-      return CP_fail('Could not open a copy of the sequence to build the short. Nothing was cut.');
-    }
-    CP_activateSequence(work);
-    try { if (String(app.project.activeSequence.sequenceID) !== String(work.sequenceID)) return CP_fail('Could not open the copy of the sequence. Nothing was cut.'); } catch (eAct) { return CP_fail('Could not open the copy of the sequence. Nothing was cut.'); }
-    try { work.name = name + ' (wide)'; } catch (eN) {}
-
-    var qseq = CP_qeSequence();
-    var fps = CP_sequenceFps(work);
-    var dur = 0; try { dur = work.end ? work.end.seconds : 0; } catch (eD) {}
-    var BIG = (dur > 0 ? dur : 1e7) + 5;
-    // isolate [start,end]: razor both bounds, lift the tail, ripple the head to 0
-    CP_razorAllTracksAt(qseq, args.end, fps, !!args.dropFrame);
-    CP_razorAllTracksAt(qseq, args.start, fps, !!args.dropFrame);
-    CP_deleteClipsInRange(qseq, args.end, BIG, false);     // tail → lift (no shift needed)
-    CP_deleteClipsInRange(qseq, 0, args.start, true);      // head → ripple, segment slides to 0
-
-    // optional: real Auto Reframe to the target aspect (returns a NEW sequence)
-    if (args.ratio && args.ratio.num && args.ratio.den) {
-      var rfName = name + ' ' + args.ratio.num + 'x' + args.ratio.den;
-      var reframed = null;
-      try { reframed = work.autoReframeSequence(args.ratio.num, args.ratio.den, 'default', rfName, false); } catch (eR) {
-        return CP_ok({ sequence: work.name, reframed: false, note: 'Trimmed clip created; Auto Reframe failed on this version: ' + eR.message });
-      }
-      if (reframed) { CP_activateSequence(reframed); return CP_ok({ sequence: rfName, reframed: true }); }
-    }
-    return CP_ok({ sequence: work.name, reframed: false });
   } catch (e) { return CP_fail(e.message); }
 }
 
