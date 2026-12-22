@@ -542,16 +542,37 @@
     return base + (a === 'arm64' ? 'ffmpeg-linux-arm64' : 'ffmpeg-linux-x64');
   }
   var _ffmpegSetup = null;
-  /* The engine's size per Mac (ffmpeg-static b6.0), so progress reads "23 of
-     46 MB" and a cut-short file is never kept. */
+  /* The exact engine Pulse installs, per computer (ffmpeg-static b6.0): its
+     size, so progress reads "23 of 46 MB" and a cut-short file is never kept,
+     and its SHA-256, so only that very file is ever made runnable — the same
+     check the voice and speech engines get (CPVoices). Before, any program
+     file of about the right size passed, including one sitting in Downloads
+     under the same name, and macOS's "downloaded from the internet" guard was
+     then cleared on it. Moving to a newer ffmpeg-static means new fingerprints
+     here (tools/ffmpeg-pins.js prints them). */
+  var FFMPEG_PINS = {
+    'ffmpeg-darwin-arm64': { size: 45568216, sha256: 'a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584' },
+    'ffmpeg-darwin-x64':   { size: 78829164, sha256: 'cfe20936c83ecf5d68e424b87e8cc45b24dd6be81787810123bb964a0df686f9' },
+    'ffmpeg-win32-x64':    { size: 81114624, sha256: 'e9fd5e711debab9d680955fc1e38a2c1160fd280b144476cc3f62bc43ef49db1' },
+    'ffmpeg-linux-x64':    { size: 78683840, sha256: 'ed652b2f32e0851d1946894fb8333f5b677c1b2ce6b9d187910a67f8b99da028' },
+    'ffmpeg-linux-arm64':  { size: 50015760, sha256: '237800b37bb65a81ad47871c6c8b7c45c0a3ca62a5b3f9d2a7a9a2dd9a338271' }
+  };
   function ffPlatform() { return (typeof process !== 'undefined' && process.platform) || 'darwin'; }
-  var _ffExpectTest = null;
-  function ffmpegExpectBytes() {
+  var _ffExpectTest = null;     // { size, sha256 } — the self-test's own small file
+  function ffmpegPin() {
     if (_ffExpectTest) return _ffExpectTest;
-    var p = (typeof process !== 'undefined' && process.platform) || 'darwin';
-    var a = (typeof process !== 'undefined' && process.arch) || 'x64';
-    if (p === 'darwin') return a === 'arm64' ? 45568216 : 78829164;
-    return 0;
+    return FFMPEG_PINS[ffmpegDownloadUrl().replace(/^.*\//, '')] || { size: 0, sha256: null };
+  }
+  function ffmpegExpectBytes() { return ffmpegPin().size || 0; }
+  /* Is this file the very engine Pulse means to install? Exact size first (no
+     read), then the fingerprint. A computer with no pin is never trusted. */
+  function isPinnedFfmpeg(f) {
+    try {
+      var pin = ffmpegPin(), fs = nodeReq('fs');
+      if (!pin.sha256) return false;
+      if (pin.size && fs.statSync(f).size !== pin.size) return false;
+      return nodeReq('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex') === pin.sha256;
+    } catch (e) { return false; }
   }
   /* A real program file (Mach-O, ELF or Windows), not an error page. */
   function isProgramFile(f) {
@@ -579,9 +600,14 @@
       var name = ffmpegDownloadUrl().replace(/^.*\//, '');
       var src = path.join(os.homedir(), 'Downloads', name);
       if (!fs.existsSync(src) || !isProgramFile(src)) return false;
-      var want = ffmpegExpectBytes();
-      if (want && fs.statSync(src).size < want * 0.97) return false;
+      // only the exact file Pulse asked the browser for: anything else under
+      // that name is left where it is, never made runnable or un-quarantined
+      if (!isPinnedFfmpeg(src)) {
+        try { diag('ffmpeg', 'a file named ' + name + ' in Downloads is not the expected engine (size or SHA-256 differ) — not used'); } catch (eD) {}
+        return false;
+      }
       fs.writeFileSync(dest, fs.readFileSync(src));
+      if (!isPinnedFfmpeg(dest)) { try { fs.unlinkSync(dest); } catch (eU) {} return false; }
       if (ffPlatform() !== 'win32') {
         fs.chmodSync(dest, 0o755);
         try { cp.spawnSync('xattr', ['-d', 'com.apple.quarantine', dest]); } catch (eX) {}
@@ -608,13 +634,15 @@
       settings.ffmpegPath = dest; saveSettings(); _ffmpeg = null; _ffmpegSetup = null;
       return resolveFfmpeg() || dest;
     }
-    try { if (fs.existsSync(dest) && isProgramFile(dest)) return Promise.resolve(ready()); } catch (e0) {}
+    try { if (fs.existsSync(dest) && isProgramFile(dest) && isPinnedFfmpeg(dest)) return Promise.resolve(ready()); } catch (e0) {}
     if (adoptDownloadedFfmpeg(dest)) return Promise.resolve(ready());
     toast('One-time setup: downloading the audio engine (about ' + (Math.round(ffmpegExpectBytes() / 1e6) || 50) + ' MB). Progress shows in Settings.');
     // Before: one curl try that sat silent for up to 15 minutes on a stalled
     // connection, then a fallback with no time limit — "still installing".
     _ffmpegSetup = resumableDownload(ffmpegDownloadUrl(), dest, {
-      what: 'the audio engine', expectBytes: ffmpegExpectBytes(), valid: isProgramFile,
+      what: 'the audio engine', expectBytes: ffmpegExpectBytes(),
+      valid: function (f) { return isProgramFile(f) && isPinnedFfmpeg(f); },
+      invalidWhy: 'the file that came down is not the expected engine (its SHA-256 didn’t match), so it wasn’t kept',
       onProgress: ffmpegProgress, kind: 'ffmpeg_download', diagKey: 'ffmpeg',
       afterBrowser: 'let it save to Downloads, then tap ⬇️ Set up audio engine again — Pulse takes it from there.'
     }).then(function () { return ready(); }, function (e) { _ffmpegSetup = null; throw e; });
@@ -980,10 +1008,10 @@
         // 33: the site won't resume — start the file again; 416: already past the end
         if (r.code === 33 || /416/.test(r.err)) { try { fs.unlinkSync(part); } catch (eU) {} }
         // a whole-size file that is not what was asked for (an error page): start again
-        if (r.code === 0 && whole(sizeOf(part)) && opts.valid) { try { fs.unlinkSync(part); } catch (eV) {} }
+        if (r.code === 0 && whole(sizeOf(part)) && opts.valid) { r.badFile = true; try { fs.unlinkSync(part); } catch (eV) {} }
         var giveUp = r.code === -1 || r.code === 6 || r.code === 23 || (r.code === 22 && !/(5\d\d|429)/.test(r.err));
         if (giveUp || k + 1 >= TRIES) {
-          var why = r.code === 0 ? 'the file came down incomplete' : r.code === -1 ? 'curl couldn’t run (' + r.err + ')' : curlWhy(r.code, r.err, url);
+          var why = r.code === 0 ? (r.badFile ? (opts.invalidWhy || 'the file that came down wasn’t the right one') : 'the file came down incomplete') : r.code === -1 ? 'curl couldn’t run (' + r.err + ')' : curlWhy(r.code, r.err, url);
           var opened = !opts.noBrowser && openInBrowser(url);
           var e = new Error('couldn’t download ' + what + ' — ' + why + '. ' +
             (opts.noBrowser ? 'Check the internet and try again.'
@@ -11610,9 +11638,9 @@
       translate: function (code, name) { translateTranscript(code, name); },
       proofread: function () { cleanupTranscript(); },
       downloadModel: function (name, target, bytes) { return downloadModel(name, target, bytes).then(function (f) { return { ok: f }; }, function (e) { return { error: e.message }; }); },
-      // the audio engine set-up, as the Settings button runs it (bytes: the size the test serves)
-      setUpAudioEngine: function (bytes) {
-        _ffExpectTest = bytes || null; _ffmpeg = null; settings.ffmpegPath = '';
+      // the audio engine set-up, as the Settings button runs it (bytes, sha256: the file the test serves)
+      setUpAudioEngine: function (bytes, sha256) {
+        _ffExpectTest = bytes ? { size: bytes, sha256: sha256 || null } : null; _ffmpeg = null; settings.ffmpegPath = '';
         return setUpFfmpegDownload().then(function (f) { return { ok: f, status: ($('ffmpeg-status') || {}).textContent }; },
                                    function (e) { return { error: e.message, status: ($('ffmpeg-status') || {}).textContent }; });
       },

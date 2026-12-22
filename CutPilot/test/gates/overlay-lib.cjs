@@ -108,6 +108,14 @@ function startBridge() {
       fs.unlinkSync(p); return null;
     },
     gunzip: (b64) => zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('base64'),
+    // crypto.createHash for gates that opt in (state.crypto = true); others see
+    // it fail, as before, so the panel's fallbacks are still what they test
+    hash: (alg, parts, fmt) => {
+      if (!state.crypto) throw new Error('crypto is not available (test bridge)');
+      const h = require('crypto').createHash(alg);
+      (parts || []).forEach(d => h.update(d.b64 != null ? Buffer.from(d.b64, 'base64') : d.str));
+      return h.digest(fmt || 'hex');
+    },
     rmdirSync: (p) => { fs.rmdirSync(p); return null; },
     renameSync: (a, b) => { fs.renameSync(a, b); return null; },
     chmodSync: (p, m) => { fs.chmodSync(p, m); return null; },
@@ -267,7 +275,8 @@ function pageInstall(port, env) {
       return proc;
     }
   };
-  const mods = { fs: fsMod, path: pathMod, os: osMod, child_process: cpMod, zlib: zlibMod, buffer: { Buffer: NodeBuffer } };
+  const cryptoMod = { createHash: alg => { const parts = []; return { update: function (d) { parts.push(enc(d)); return this; }, digest: fmt => rpc('hash', [alg, parts, fmt || null]) }; } };
+  const mods = { fs: fsMod, path: pathMod, os: osMod, child_process: cpMod, zlib: zlibMod, crypto: cryptoMod, buffer: { Buffer: NodeBuffer } };
   window.require = function (m) { if (mods[m]) return mods[m]; throw new Error('Cannot find module ' + m + ' (test bridge)'); };
   window.Buffer = NodeBuffer;
   window.__adobe_cep__ = {
