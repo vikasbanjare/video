@@ -18,11 +18,19 @@ const OUT = path.join(ROOT, 'CutPilot-protected');
 if (!fs.existsSync(SRC)) { console.error('CutPilot/ not found next to tools/'); process.exit(1); }
 
 // fetch the build tools into a temp dir (kept out of the repo)
+// Fixed versions: the obfuscator rewrites every shipped .js file, so a new
+// release of it changes what the owner's customers run without any change
+// here (and one option of it has corrupted code before). Move these on purpose.
+const OB_VER = '5.12.2', TERSER_VER = '5.51.4';
 var TOOLS = path.join(os.tmpdir(), 'cutpilot-buildtools');
 fs.mkdirSync(TOOLS, { recursive: true });
-if (!fs.existsSync(path.join(TOOLS, 'node_modules', 'javascript-obfuscator'))) {
-  console.log('Installing build tools (one-time)…');
-  cp.execSync('npm init -y && npm install javascript-obfuscator terser', { cwd: TOOLS, stdio: 'inherit' });
+function installedVer(name) {
+  try { return JSON.parse(fs.readFileSync(path.join(TOOLS, 'node_modules', name, 'package.json'), 'utf8')).version; } catch (e) { return null; }
+}
+if (installedVer('javascript-obfuscator') !== OB_VER || installedVer('terser') !== TERSER_VER) {
+  console.log('Installing build tools (javascript-obfuscator ' + OB_VER + ', terser ' + TERSER_VER + ')…');
+  if (!fs.existsSync(path.join(TOOLS, 'package.json'))) cp.execSync('npm init -y', { cwd: TOOLS, stdio: 'ignore' });
+  cp.execSync('npm install --save-exact javascript-obfuscator@' + OB_VER + ' terser@' + TERSER_VER, { cwd: TOOLS, stdio: 'inherit' });
 }
 const ob = require(path.join(TOOLS, 'node_modules', 'javascript-obfuscator'));
 const terser = require(path.join(TOOLS, 'node_modules', 'terser'));
@@ -89,14 +97,17 @@ const PRODUCT = process.env.CP_PRODUCT !== '0';
     // literal never appears; obfuscation then mangles the base64 string too.
     const b64 = Buffer.from(GROQ_KEY.replace(/'/g, ''), 'utf8').toString('base64');
     s = s.replace(/var BUNDLED_KEY = '';\s*\/\*@@CP_KEY@@\*\//, "var BUNDLED_KEY = atob('" + b64 + "'); /*@@CP_KEY@@*/");
+    if (s.indexOf("var BUNDLED_KEY = atob('" + b64 + "')") < 0) throw new Error('key injection did not take — @@CP_KEY@@ anchor missing (the build would ship without its cloud key)');
   }
   if (SARVAM_KEY) {
     // Same base64+atob trick for the Sarvam (Swara) key — never inject it raw.
     const b64s = Buffer.from(SARVAM_KEY.replace(/'/g, ''), 'utf8').toString('base64');
     s = s.replace(/var BUNDLED_SARVAM_KEY = '';\s*\/\*@@CP_SARVAM@@\*\//, "var BUNDLED_SARVAM_KEY = atob('" + b64s + "'); /*@@CP_SARVAM@@*/");
+    if (s.indexOf("var BUNDLED_SARVAM_KEY = atob('" + b64s + "')") < 0) throw new Error('Sarvam key injection did not take — @@CP_SARVAM@@ anchor missing');
   }
   if (WHITELABEL) {
     s = s.replace(/var WHITE_LABEL = false;\s*\/\*@@CP_WL@@\*\//, 'var WHITE_LABEL = true; /*@@CP_WL@@*/');
+    if (s.indexOf('var WHITE_LABEL = true;') < 0) throw new Error('white-label injection did not take — @@CP_WL@@ anchor missing');
   }
   // the finished product: tester tools (Test everything, Test caption styles,
   // Full check, Recent messages) hidden. CP_PRODUCT=0 builds a tester copy.

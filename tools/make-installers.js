@@ -16,6 +16,16 @@ const fs = require('fs'), path = require('path'), cp = require('child_process'),
 const ROOT = path.resolve(__dirname, '..');
 const EXT = path.join(ROOT, 'CutPilot-protected');
 const FF_BASE = 'https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/';
+// The SHA-256 of each engine file, read from the panel's own list (FFMPEG_PINS
+// in CutPilot/js/main.js) so the build, both installers and the in-app set-up
+// all trust exactly the same files. tools/ffmpeg-pins.js prints a fresh list.
+const FF_PINS = require('./ffmpeg-pins.js').readPins(path.join(ROOT, 'CutPilot', 'js', 'main.js'));
+function ffPin(name) {
+  const p = FF_PINS[name];
+  if (!p || !/^[0-9a-f]{64}$/.test(p.sha256)) throw new Error('No SHA-256 pinned for ' + name + ' in CutPilot/js/main.js (FFMPEG_PINS)');
+  return p;
+}
+function sha256File(f) { return require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex'); }
 if (!fs.existsSync(EXT)) { console.error('Build first: node tools/build-protected.js'); process.exit(1); }
 
 function sh(cmd) { cp.execSync(cmd, { stdio: 'ignore' }); }
@@ -60,11 +70,19 @@ const FFC = path.join(os.tmpdir(), 'cutpilot-buildtools', 'ffmpeg-b6.0');
 function ffCached(name) {
   fs.mkdirSync(FFC, { recursive: true });
   const f = path.join(FFC, name);
-  if (!fs.existsSync(f) || fs.statSync(f).size < 1e6) {
+  const pin = ffPin(name);
+  // a cached copy is used only while it is still the pinned file
+  if (fs.existsSync(f) && sha256File(f) !== pin.sha256) { console.log('  cached ' + name + ' is not the pinned file — fetching it again'); fs.unlinkSync(f); }
+  if (!fs.existsSync(f)) {
     console.log('Fetching ' + name + ' (one-time)…');
     // to a .part, renamed only once whole: a build stopped mid-download left a
     // truncated file the size check took as cached (Mac ffmpeg then failed signing and was dropped)
     cp.execSync('curl -sL --fail -o ' + JSON.stringify(f + '.part') + ' ' + JSON.stringify(FF_BASE + name), { stdio: 'inherit' });
+    const got = sha256File(f + '.part');
+    if (got !== pin.sha256) {
+      fs.unlinkSync(f + '.part');
+      throw new Error(name + ' from GitHub does not match its pinned SHA-256 (got ' + got + ') — not bundled');
+    }
     fs.renameSync(f + '.part', f);
   }
   return f;
@@ -195,21 +213,24 @@ const MAC_SH = [
   'else',
   'note "Downloading the video engine…"',
   'mkdir -p "$BIN"',
-  'if [ "$(uname -m)" = "arm64" ]; then FF="ffmpeg-darwin-arm64"; else FF="ffmpeg-darwin-x64"; fi',
+  'if [ "$(uname -m)" = "arm64" ]; then FF="ffmpeg-darwin-arm64"; WANT="' + ffPin('ffmpeg-darwin-arm64').sha256 + '"; WSZ=' + ffPin('ffmpeg-darwin-arm64').size + '; else FF="ffmpeg-darwin-x64"; WANT="' + ffPin('ffmpeg-darwin-x64').sha256 + '"; WSZ=' + ffPin('ffmpeg-darwin-x64').size + '; fi',
   'URL="' + FF_BASE + '$FF"',
   'DEST="$BIN/ffmpeg"',
   '/usr/bin/curl -L --fail --connect-timeout 30 --max-time 1200 -o "$DEST" "$URL" &',
   'CPID=$!',
-  '# milestone progress notifications while it downloads (~40 MB)',
+  '# milestone progress notifications while it downloads (46 or 79 MB)',
   'LAST=-1',
   'while kill -0 $CPID 2>/dev/null; do',
   '  SZ=$(/usr/bin/stat -f%z "$DEST" 2>/dev/null || echo 0)',
-  '  PCT=$(( SZ / 420000 )); [ $PCT -gt 99 ] && PCT=99',
+  '  PCT=$(( SZ * 100 / WSZ )); [ $PCT -gt 99 ] && PCT=99',   // of this Mac's real size (Intel's is 79 MB, not 42)
   '  M=$(( PCT / 25 ))',
   '  if [ "$M" != "$LAST" ]; then note "Downloading the video engine… ${PCT}%"; LAST=$M; fi',
   '  sleep 1',
   'done',
   'wait $CPID || fail "Could not download the video engine. Check your internet connection and run this installer again."',
+  '# only the exact, pinned engine is made runnable and trusted',
+  'GOT=$(/usr/bin/shasum -a 256 "$DEST" 2>/dev/null | /usr/bin/cut -d" " -f1)',
+  'if [ "$GOT" != "$WANT" ]; then rm -f "$DEST"; fail "The video engine that downloaded is not the expected file, so it was not installed. Run this installer again."; fi',
   'fi',
   'chmod +x "$DEST" 2>/dev/null',
   '',
@@ -297,6 +318,8 @@ function buildWin() {
     '      if ($total -gt 0) { $pct = 48 + [int]( ($sum / $total) * 50 ); P $pct ("Downloading the video engine... " + [int]($sum/1MB) + " MB") } }',
     '  } while ($read -gt 0)',
     '  $fs.Close(); $stream.Close()',
+    '  $got = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLower()',
+    '  if ($got -ne "' + ffPin('ffmpeg-win32-x64').sha256 + '") { Remove-Item -Force $dest; throw "The video engine that downloaded is not the expected file, so it was not installed. Run this installer again." }',
     '  "DONE|installed" | Out-File -FilePath $prog -Append -Encoding ascii',
     '} catch {',
     '  ("ERROR|" + $_.Exception.Message) | Out-File -FilePath $prog -Append -Encoding ascii',

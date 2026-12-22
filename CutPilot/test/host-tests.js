@@ -7,7 +7,7 @@
  * the REAL host.jsx inside it and asserts on the resulting timeline.
  *
  * The razor mock frame-snaps exactly like Premiere (that snapping is what the
- * midpoint-membership fix in CP_deleteClipsInRange exists for), and ripple
+ * midpoint-membership test in CP_razorRipple exists for), and ripple
  * removal shifts later clips left — so these tests exercise the same geometry
  * the real timeline does.
  *

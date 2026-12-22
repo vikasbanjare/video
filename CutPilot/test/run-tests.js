@@ -2859,19 +2859,63 @@ try {
 // adding a FILE, never by editing this runner, so parallel changes do not all
 // collide on the same lines here.
 var _extGates = [];
-(function () {
+// --jobs N (or CP_GATE_JOBS=N) runs N gates at once: each gate's output is
+// held and printed whole when it ends, so logs never interleave. Default 1,
+// one after another as before — timing-sensitive gates were tuned that way.
+// Every gate's seconds are shown, and the slowest are listed at the end, so a
+// run that grows slow says where.
+var _gateJobs = (function () {
+  var a = process.argv, i = a.indexOf('--jobs'), v = i >= 0 ? a[i + 1] : process.env.CP_GATE_JOBS;
+  var m = /^--jobs=(\d+)$/.exec(a.filter(function (x) { return /^--jobs=/.test(x); })[0] || '');
+  if (m) v = m[1];
+  var n = parseInt(v, 10);
+  return n > 0 ? Math.min(n, 16) : 1;
+})();
+var _gatesT0 = Date.now();
+function _runGates(done) {
   var fs = require('fs'), p = require('path'), cp = require('child_process');
   var dir = p.join(__dirname, 'gates');
-  if (!fs.existsSync(dir)) return;
-  fs.readdirSync(dir).filter(function (f) { return /\.js$/.test(f); }).sort().forEach(function (f) {
-    var name = f.replace(/\.js$/, '');
-    console.log('\nRunning gate ' + name + '…');
-    var st = 'ok';
-    try { cp.execSync('node "' + p.join(dir, f) + '"', { stdio: 'inherit', timeout: 20 * 60 * 1000 }); }
-    catch (e) { st = (e && e.status === 2) ? 'skip' : 'FAIL'; }
-    _extGates.push({ name: name, status: st });
-  });
-})();
+  if (!fs.existsSync(dir)) return done();
+  var files = fs.readdirSync(dir).filter(function (f) { return /\.js$/.test(f); }).sort();
+  var LIMIT = 20 * 60 * 1000, next = 0, running = 0, results = new Array(files.length);
+  if (_gateJobs > 1) console.log('\nRunning ' + files.length + ' gates, ' + _gateJobs + ' at a time…');
+  function finish(i, st, ms, out) {
+    var name = files[i].replace(/\.js$/, '');
+    if (_gateJobs > 1) { process.stdout.write('\nRunning gate ' + name + '…\n' + out); }
+    console.log('  [' + name + ': ' + st + ' in ' + (ms / 1000).toFixed(1) + ' s]');
+    results[i] = { name: name, status: st, ms: ms };
+    running--;
+    pump();
+  }
+  function start(i) {
+    var name = files[i].replace(/\.js$/, ''), t0 = Date.now(), out = '', ended = false;
+    if (_gateJobs === 1) console.log('\nRunning gate ' + name + '…');
+    var ch = cp.spawn(process.execPath, [p.join(dir, files[i])], { stdio: _gateJobs === 1 ? 'inherit' : ['ignore', 'pipe', 'pipe'] });
+    if (_gateJobs > 1) {
+      ch.stdout.on('data', function (d) { out += d; });
+      ch.stderr.on('data', function (d) { out += d; });
+    }
+    var timer = setTimeout(function () { out += '  ✗ gate timed out after 20 min\n'; try { ch.kill('SIGKILL'); } catch (e) {} }, LIMIT);
+    function end(code) {
+      if (ended) return; ended = true; clearTimeout(timer);
+      finish(i, code === 0 ? 'ok' : code === 2 ? 'skip' : 'FAIL', Date.now() - t0, out);
+    }
+    ch.on('error', function (e) { out += String(e && e.message || e) + '\n'; end(1); });
+    ch.on('close', function (code) { end(code); });
+  }
+  function pump() {
+    while (running < _gateJobs && next < files.length) { running++; start(next++); }
+    if (!running && next >= files.length) {
+      results.forEach(function (r) { _extGates.push(r); });
+      var slow = _extGates.slice().sort(function (x, y) { return y.ms - x.ms; }).slice(0, 10);
+      console.log('\nGates took ' + Math.round((Date.now() - _gatesT0) / 1000) + ' s in all' + (_gateJobs > 1 ? ' (' + _gateJobs + ' at a time)' : '') + '. Slowest:');
+      slow.forEach(function (r) { console.log('  ' + (r.ms / 1000).toFixed(1).padStart(7) + ' s  ' + r.name + (r.status !== 'ok' ? '  (' + r.status + ')' : '')); });
+      done();
+    }
+  }
+  pump();
+}
+_runGates(function () {
 var _extOk = _extGates.every(function (g) { return g.status !== 'FAIL'; });
 
 var allOk = !failed && auditOk && hostOk && simOk && proofsOk && thumbsOk && styleQualityOk && overlayOk && deadCtrlOk && pvMatchOk && contractOk && domIdOk && deadFnOk && perfOk && _extOk;
@@ -2918,3 +2962,4 @@ if (_skips.length) {
   console.log('      Run `node tools/doctor.js` — it names exactly what to install.');
 }
 process.exit(allOk ? 0 : 1);
+});

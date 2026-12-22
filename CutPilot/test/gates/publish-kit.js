@@ -7,6 +7,9 @@
  *   C. in the panel: tap → titles, a description WITH the chapters and the
  *      hashtags, tags and a pinned comment, each with its own Copy; without
  *      words it says to transcribe first.
+ *   D. what is offered fits YouTube: titles of 100 characters at most with no
+ *      < or >, tags within the 500-character box, a description of 5,000
+ *      characters at most that still holds every chapter and hashtag.
  */
 'use strict';
 const path = require('path');
@@ -36,6 +39,14 @@ const bad = (m, d) => { failed++; console.log('  ✗ ' + m + (d ? '\n      ' + d
       out.prompt = { sys: p.system, user: p.user };
       // B
       out.norm = Pk.normalize('Here you go:\n```json\n{"titles":["A","B","C","D"],"description":"desc","hashtags":["paisa","#money"],"tags":["x"],"pinned":"Kya aap?"}\n```');
+      // D
+      const longT = 'Paise bachane ke 7 tarike jo koi nahi batata <shocking> ' + 'aur bhi bahut kuch '.repeat(8);
+      const many = []; for (let i = 0; i < 15; i++) many.push('personal finance tip number ' + i);
+      const big = Pk.normalize({ titles: [longT, 'Short <b>one</b>'], description: ('Ek lamba paragraph. ').repeat(400) + '<end>', hashtags: ['#paisa'], tags: many.concat(['a,b']), pinned: 'x' });
+      const chs = []; for (let i = 0; i < 60; i++) chs.push(i + ':00 Chapter ' + i);
+      const fd = Pk.fullDescription(big, chs.join('\n'));
+      out.yt = { titles: big.titles, tags: big.tags, tagBox: big.tags.map(t => /\s/.test(t) ? '"' + t + '"' : t).join(',').length,
+                 fdLen: fd.length, hasAllCh: /59:00 Chapter 59/.test(fd) && /0:00 Chapter 0\n/.test(fd), hasTag: /#paisa$/.test(fd), angle: /[<>]/.test(fd + big.titles.join('')) };
       // C — no words yet
       const K = window.CPKit;
       const realRead = K.readTranscript, realAi = K.aiChat;
@@ -61,6 +72,10 @@ const bad = (m, d) => { failed++; console.log('  ✗ ' + m + (d ? '\n      ' + d
       'A. asked in the video\'s own language, as JSON, with the chapters; a 3000-line podcast goes as lines from start to end (' + dg.n + ' lines, ' + dg.first + ' … ' + dg.last + ')', JSON.stringify(dg));
     const n = r.norm;
     (n.titles.length === 3 && JSON.stringify(n.hashtags) === '["#paisa","#money"]' && n.pinned === 'Kya aap?' ? ok : bad)('B. a reply wrapped in prose and ``` is read; 3 titles at most; every hashtag starts with #', JSON.stringify(n));
+    const y = r.yt;
+    (y.titles.length === 2 && y.titles.every(t => t.length <= 100 && !/[<>]/.test(t)) && /^Paise bachane/.test(y.titles[0]) && !/ $/.test(y.titles[0]) &&
+     y.tagBox <= 500 && y.tags.length >= 5 && y.fdLen <= 5000 && y.hasAllCh && y.hasTag && !y.angle ? ok : bad)(
+      'D. fits YouTube: titles ≤ 100 chars without < >, tags ' + y.tagBox + '/500 chars, description ' + y.fdLen + '/5000 chars with every chapter and the hashtags', JSON.stringify(y));
     (/transcribe/i.test(r.noWords) ? ok : bad)('C. without words it says to transcribe first ("' + r.noWords.slice(0, 80) + '")');
     const by = (h) => (r.blocks.find(b => b.h === h) || {}).t || '';
     const desc = by('Description');

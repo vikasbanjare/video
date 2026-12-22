@@ -448,6 +448,14 @@
   /* uv (Astral's Python installer) in ~/.cutpilot/restore/uv — shared by
      Studio restore and 🟩 Pro key. Resolves to its path. */
   var _uv = null;
+  /* uv 0.14.0, each archive's SHA-256 as Astral publishes it beside the file
+     (checked 2026-12-22). A new version means new fingerprints here. */
+  var UV_BASE = 'https://github.com/astral-sh/uv/releases/download/0.14.0/';
+  var UV_PINS = {
+    'uv-aarch64-apple-darwin.tar.gz': '9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1',
+    'uv-x86_64-apple-darwin.tar.gz':  '07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45',
+    'uv-x86_64-pc-windows-msvc.zip':  '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f'
+  };
   function ensureUv(onStart) {
     var kit = K(), fs = kit.nodeReq('fs'), P = rsPaths(kit), cp = kit.nodeReq('child_process');
     if (fs.existsSync(P.uv)) return Promise.resolve(P.uv);
@@ -457,7 +465,9 @@
     var arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
     var uvName = P.win ? 'uv-x86_64-pc-windows-msvc.zip' : 'uv-' + arch + '-apple-darwin.tar.gz';
     var uvArc = P.p.join(P.dir, uvName);
-    _uv = kit.resumableDownload('https://github.com/astral-sh/uv/releases/latest/download/' + uvName, uvArc, { what: 'the Python installer', minBytes: 1e6 })
+    // a fixed uv release, kept only if it is that exact file: it was "latest",
+    // unchecked, and then run — a changed or swapped download would have run too
+    _uv = kit.resumableDownload(UV_BASE + uvName, uvArc, { what: 'the Python installer', minBytes: 1e6, sha256: UV_PINS[uvName] })
       .then(function () {
         return new Promise(function (res, rej) {
           cp.execFile('tar', ['-xf', uvArc, '-C', P.p.join(P.dir, 'uv'), '--strip-components', P.win ? '0' : '1'], function (e) { e ? rej(new Error('unpacking the installer: ' + e.message)) : res(); });
@@ -517,7 +527,7 @@
       return (!r.error && r.code === 0 && fs.existsSync(outWav) && fs.statSync(outWav).size > 1000) ? outWav : null;
     });
   }
-  window.CPStudioRestore = { ready: rsReady, setup: rsSetup, run: rsRun, PKGS: RS_PKGS, ensureUv: ensureUv };
+  window.CPStudioRestore = { ready: rsReady, setup: rsSetup, run: rsRun, PKGS: RS_PKGS, ensureUv: ensureUv, UV_PINS: UV_PINS, UV_BASE: UV_BASE };
 
   /* Open Studio sound's own page from anywhere (⌘K). */
   function show() {
