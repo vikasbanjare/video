@@ -65,6 +65,14 @@
     'do that again', 'do it again', 'that again', 'ek baar aur', 'ek baar phir', 'ek aur baar', 'phir se', 'fir se',
     'galat ho gaya', 'nahi nahi', 'shuru se', 'फिर से', 'एक बार और', 'एक बार फिर', 'गलत हो गया', 'नहीं नहीं', 'शुरू से'];
 
+  // the place of an item in a list, by its own word ("pehla" / "second" / "तीसरा" → 1 / 2 / 3)
+  var ORDINAL = Object.create(null);
+  [['first', 'firstly', 'pehla', 'pehli', 'pahla', 'pahli', 'पहला', 'पहली'],
+   ['second', 'secondly', 'doosra', 'dusra', 'doosri', 'dusri', 'dussra', 'दूसरा', 'दूसरी'],
+   ['third', 'thirdly', 'teesra', 'tisra', 'teesri', 'tisri', 'तीसरा', 'तीसरी'],
+   ['fourth', 'chautha', 'chauthi', 'चौथा', 'चौथी'], ['fifth', 'paanchva', 'paanchwa', 'panchva', 'पांचवा', 'पाँचवा', 'पांचवां'],
+   ['sixth', 'chhatha', 'छठा'], ['seventh', 'saatva', 'सातवां'], ['eighth', 'aathva', 'आठवां'], ['ninth', 'nauva', 'नौवां'], ['tenth', 'dasva', 'दसवां']
+  ].forEach(function (l, k) { l.forEach(function (w) { ORDINAL[norm(w)] = k + 1; }); });
   var RETRY_OPEN = wordSet(['wait', 'sorry', 'ugh', 'oops', 'arre', 'arey', 'arrey', 'ruko', 'ruk', 'rukiye', 'अरे', 'रुको', 'रुकिए']);
   var RETRY_AGAIN = wordSet(['again', 'redo', 'retry', 'dobara', 'दोबारा', 'phir', 'fir', 'फिर']);
   function norm(w) {
@@ -177,9 +185,13 @@
     var n = a.length;
     if (!n || n >= b.length) return false;
     var match = 0;
-    for (var i = 0; i < n; i++) if (same(a[i], b[i])) match++;
+    for (var i = 0; i < n; i++) if (same(a[i], b[i]) || (i === n - 1 && cutOff(a[i], b[i]))) match++;
     return (match / n) >= frac;
   }
+  /* The speaker stopped inside a word and said it whole the next time
+     ("Mera pehla invest-" → "mera pehla investment…"): the cut-off word is
+     the start of the whole one. 3+ letters, so "a" / "is" prove nothing. */
+  function cutOff(x, y) { return !!x && !!y && x.length >= 3 && x.length < y.length && y.indexOf(x) === 0; }
 
   function wordSet(list) { var o = Object.create(null); for (var i = 0; i < list.length; i++) o[norm(list[i])] = 1; return o; }
 
@@ -451,6 +463,7 @@
     var neg = toks.map(function (t) {
       return t.some(function (w, i) { return NEGATION.test(w) || (i > 0 && i < t.length - 1 && NEG_INTERJ.test(w)); });
     });
+    var ord = toks.map(function (t) { for (var i = 0; i < t.length; i++) if (ORDINAL[t[i]]) return ORDINAL[t[i]]; return 0; });
     function startOf(idx) { return phrases[idx][0].start; }
     function endOf(idx) { return phrases[idx][phrases[idx].length - 1].end; }
 
@@ -463,6 +476,10 @@
       // "kitne saal rahe?" answered by "do saal raha": the question word goes
       // away. (A shorter FIRST attempt that stopped before reaching it is fine.)
       if (neg[a] !== neg[b]) return false;
+      // the points of a list ("Doosra point hai health insurance." / "Teesra
+      // point hai term insurance.") are said alike on purpose: a different
+      // first / second / third is a different line, never a retake
+      if (ord[a] && ord[b] && ord[a] !== ord[b]) return false;
       if (ask[a] && !ask[b]) return false;
       if (ask[b] && !ask[a] && ct[a].length >= ct[b].length) return false;
       // "Right, the algorithm rewards…" after "The algorithm rewards…": the
@@ -1366,7 +1383,8 @@
      words (I, the, to, main, ye, toh …) and two-word repeats start ticked — every
      other double is listed unticked, to be heard first. Numbers are never listed.
      words: [{start,end,text,speaker?,estimated?}] → [{start,end,text,label:'repeat',reason,needsReview?}] */
-  var STUMBLE = wordSet(['i', 'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'and', 'but', 'so', 'is', 'it', 'its', "it's", 'we', 'you', 'he', 'she', 'they',
+  // not "so": "so so good" is emphasis (and "so-so" a word) — listed to be heard, never cut by itself
+  var STUMBLE = wordSet(['i', 'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'and', 'but', 'is', 'it', 'its', "it's", 'we', 'you', 'he', 'she', 'they',
     'my', 'your', 'this', 'that', 'if', 'for', 'with', 'was', 'are', 'be', 'can', 'will', "i'm", "it's", 'what', 'when', 'because',
     'main', 'mai', 'mein', 'me', 'hum', 'ham', 'ye', 'yeh', 'wo', 'woh', 'vo', 'toh', 'to', 'ki', 'ke', 'ka', 'ko', 'se', 'aur', 'par', 'pe', 'jo', 'ek', 'is', 'us', 'agar', 'lekin', 'kyunki', 'jab',
     'मैं', 'हम', 'ये', 'यह', 'वो', 'वह', 'तो', 'कि', 'के', 'का', 'की', 'को', 'से', 'और', 'पर', 'पे', 'जो', 'एक', 'इस', 'उस', 'अगर', 'लेकिन', 'क्योंकि', 'जब']);
@@ -1396,7 +1414,11 @@
       }
       var first = W[i].w, lastCut = W[i + reps * hit - 1].w, keepW = W[i + reps * hit].w, txt = [];
       for (var x = i; x < i + (reps + 1) * hit; x++) txt.push(W[x].w.text);
-      var sure = hit === 2 || !!STUMBLE[W[i].t];
+      // two words said twice are a stumble — unless they are thanks, a greeting or
+      // agreeing said twice on purpose ("thank you thank you", "come on come on")
+      var polite = true;
+      for (var pq = 0; pq < hit; pq++) if (!EMPHATIC[W[i + pq].t] && !AGREE[W[i + pq].t] && !BACKCHANNEL[W[i + pq].t]) polite = false;
+      var sure = hit === 2 ? !polite : !!STUMBLE[W[i].t];
       var est = !realStart(first) || !!keepW.estimated;
       var d = { start: first.start, end: Math.max(lastCut.end, Math.min(keepW.start, lastCut.end + 0.25)), text: txt.join(' '), label: 'repeat',
         reason: sure ? 'said twice in a row' : 'said twice — may be on purpose' };

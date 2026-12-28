@@ -515,6 +515,9 @@
      previews and the clipping-tool tests alike): "that's why…", "like I
      said…", an answer ("No, …") to a question the clip does not hold. */
   var BACKREF = /^\W*(that'?s why|that is why|this is why|which\b|as i (said|mentioned)|like i (said|mentioned)|as we (said|discussed)|exactly\b|and that'?s|so that'?s|yes,|no,|yeah,|right,|he said|she said|they said)/i;
+  // the same in Hindi / Hinglish: "isliye…" (that is why), "matlab…" (meaning),
+  // "jaise maine kaha…", "wahi…", "haan, …" — the owner's shorts opened on these
+  var BACKREF_HI = /^[\s"'“‘(]*(isliye|isiliye|iske liye|matlab|yaani|yani|jaise (maine|aapne|humne) (kaha|bataya)|wahi|vahi|yahi wajah|is wajah se|haan|han|nahi|nahin|bilkul|ekdum|sahi baat|isse|uske baad|aur|lekin|magar|kyunki|kyonki|phir bhi|इसलिए|मतलब|यानी|जैसा (मैंने|आपने) (कहा|बताया)|वही|हाँ|हां|नहीं|बिल्कुल|उसके बाद|और|लेकिन|मगर|क्योंकि|फिर भी)(?=$|[^A-Za-z\u0900-\u097F])/i;
   // a sponsor read never belongs in a short
   var SPONSOR = /(sponsored by|brought to you by|today'?s sponsor|promo code|use (my |the )?code\b|discount code|link in (the )?description)/i;
   function fitClip(segs, from, to, minS, maxS) {
@@ -522,8 +525,9 @@
     if (!n || from < 0 || to >= n || to < from) return null;
     function gapAfter(i) { return i + 1 < n ? (+segs[i + 1].start - +segs[i].end) : 99; }
     function txt(i) { return String(segs[i].text || ''); }
-    function endsClean(i) { return SENT_END.test(txt(i)) || gapAfter(i) > 0.6; }
-    function startsClean(i) { return i === 0 || (endsClean(i - 1) && !BACKREF.test(txt(i))); }
+    // brk: the line ends where the speaker stopped (CPShorts.momentLines)
+    function endsClean(i) { return SENT_END.test(txt(i)) || !!segs[i].brk || gapAfter(i) > 0.6; }
+    function startsClean(i) { return i === 0 || (endsClean(i - 1) && !BACKREF.test(txt(i)) && !BACKREF_HI.test(txt(i))); }
     function dur(a, b) { return +segs[b].end - +segs[a].start; }
     // a sponsor read at an edge is trimmed off; one in the middle sinks the clip
     while (from <= to && SPONSOR.test(txt(from))) from++;

@@ -16805,6 +16805,10 @@
         // take that actually got finished cleanly, not blindly the last one.
         words = heardWords(words, plan);
         var tk = CPTakes.findRepeatedTakes(words, { minRun: tp.minrun, sim: tp.sim / 100, keep: 'best', people: takesPeople(words) });
+        // a word said twice by mistake ("main main", "I I think", "the the") goes
+        // too — only the sure ones (a double that may be meant, "bahut bahut",
+        // "so so", "thank you thank you", is left for the 🧹 review list)
+        var stumbles = (CPTakes.findStumbles ? CPTakes.findStumbles(words) : []).filter(function (d) { return !d.needsReview; });
         var out = [], ask = [];
         tk.deletes.concat(scriptTakeCuts(words, plan)).forEach(function (d) {
           // a script cut Pulse isn't sure of (a take that matches better than the kept one,
@@ -16813,6 +16817,8 @@
           matcherAll.push({ start: d.start, end: d.end });
           if (sureCut(d, edges)) out.push({ start: d.start, end: d.end }); else guessed.push(d);
         });
+        // (not matcher cuts: an AI cut near one is still kept — see mergeAiCuts)
+        stumbles.forEach(function (d) { if (sureCut(d, edges)) out.push({ start: d.start, end: d.end }); });
         scriptAskNote(ask, out);
         return out;
       }
@@ -18232,11 +18238,12 @@
       }
       return null;
     }
+    // sentence-sized lines, split where the speaker stopped — at sentence marks,
+    // or (a transcript written with almost none) at the speaker's own longest pauses
+    if (typeof CPShorts !== 'undefined' && CPShorts.momentLines) return CPShorts.momentLines(w);
     var segs = [], cur = [];
     for (var i = 0; i < w.length; i++) {
       cur.push(w[i]);
-      // the Hindi danda "।" / "॥", the Urdu "۔" / "؟" and an ellipsis end a
-      // sentence too — a Devanagari transcript used to run on 14 words at a time
       var endsSentence = /[.!?।॥۔؟…]["'”’)\]]*$/.test(w[i].text);
       var gap = (i + 1 < w.length) ? (w[i + 1].start - w[i].end) : 99;
       if (endsSentence || gap > 0.8 || cur.length >= 14) {
