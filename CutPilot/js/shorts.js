@@ -133,6 +133,48 @@
     return cues;
   }
 
+  /* The transcript as sentence-sized lines for finding moments: [{text,start,end,brk}].
+     brk: the line ends where the speaker really stopped (a sentence mark, a
+     clear pause, the other person starting) — a short may end there.
+     A transcript with sentence marks is split at them (and at a 0.8 s pause,
+     or every 14 words). One with almost none — the on-computer Hindi engine
+     often writes a whole answer as one run of words — was cut every 14 words,
+     so lines began and ended mid-sentence and no short could fit to them
+     (measured: 3 in 4 AI picks dropped, the rest opening mid-thought). There
+     the speaker's own longest pauses are the sentence ends: a gap among the
+     longest tenth of this recording's gaps (0.3–0.8 s) ends a line, and a run
+     with no such pause is split at its longest gap by 25 words. */
+  var SENT_MARK = /[.!?।॥۔؟…]["'”’)\]]*$/;
+  function momentLines(words) {
+    var w = (words || []).filter(function (x) { return x && String(x.text || '').trim(); }), segs = [], i;
+    if (!w.length) return segs;
+    var marks = 0, gaps = [];
+    for (i = 0; i < w.length; i++) { if (SENT_MARK.test(w[i].text)) marks++; if (i) gaps.push(+w[i].start - +w[i - 1].end); }
+    function line(a, b, brk) { var c = w.slice(a, b); segs.push({ text: c.map(function (x) { return x.text; }).join(' '), start: +c[0].start, end: +c[c.length - 1].end, brk: !!brk }); }
+    function gapAt(k) { return k + 1 < w.length ? +w[k + 1].start - +w[k].end : 99; }
+    function turn(k) { var a = w[k].speaker, b = k + 1 < w.length ? w[k + 1].speaker : null; return a != null && b != null && a !== '' && b !== '' && String(a) !== String(b); }
+    var a = 0;
+    if (marks * 30 >= w.length) {
+      for (i = 0; i < w.length; i++) {
+        var ends = SENT_MARK.test(w[i].text), g = gapAt(i);
+        if (ends || g > 0.8 || turn(i) || i - a + 1 >= 14 || i === w.length - 1) { line(a, i + 1, ends || g > 0.8 || turn(i) || i === w.length - 1); a = i + 1; }
+      }
+      return segs;
+    }
+    gaps.sort(function (x, y) { return x - y; });
+    var thr = Math.max(0.3, Math.min(0.8, gaps.length ? gaps[Math.floor(0.9 * (gaps.length - 1))] : 0.6));
+    for (i = 0; i < w.length; i++) {
+      var stop = i === w.length - 1 || turn(i) || (gapAt(i) >= thr && i - a + 1 >= 3);
+      if (stop) { line(a, i + 1, true); a = i + 1; continue; }
+      if (i - a + 1 >= 25) {                       // no pause long enough: split at the longest one
+        var best = a + 2, bg = -1;
+        for (var k = a + 2; k < i; k++) if (gapAt(k) > bg) { bg = gapAt(k); best = k; }
+        line(a, best + 1, false); a = best + 1;
+      }
+    }
+    return segs;
+  }
+
   // ---- finding moments without an AI key ---------------------------------
   // Word edges that know Devanagari: JavaScript's \b only sees a–z/0–9, so
   // every Hindi word in these lists (क्या, सच, गलती, आप, और…) could never
@@ -146,7 +188,7 @@
   var STRONG = words('secret|secrets|mistake|mistakes|never|nobody|no one|truth|biggest|best|worst|stop|money|million|crore|lakh|lakhs|rich|broke|free|hack|hacks|why|warning|shocking|actually|exactly|important|problem|easy|simple|fastest|only|everyone|sach|galti|kabhi|sabse|raaz|paisa|paise|zindagi|asli|seedha|bilkul|सच|सच्चाई|गलती|गलतियां|कभी|सबसे|राज़|राज|पैसा|पैसे|ज़िंदगी|जिंदगी|असली|करोड़|लाख');
   var NUMBER = new RegExp('(\\d|[०-९]|%|(?:^|[^' + L + '])(one|two|three|five|ten|hundred|thousand|ek|teen|paanch|das|sau|hazaar|lakh|crore|एक|दो|तीन|पांच|पाँच|दस|सौ|हज़ार|हजार)(?=$|[^' + L + ']))', 'i');
   var YOU = words("you|your|you're|aap|aapko|aapka|aapki|tum|tumhe|tumhara|आप|आपको|आपका|आपकी|तुम|तुम्हें|तुम्हारा");
-  var CONNECTIVE = words('and|but|so|because|also|then|which|that|aur|lekin|par|toh|to|kyunki|isliye|phir|और|लेकिन|पर|तो|क्योंकि|इसलिए|फिर', true);
+  var CONNECTIVE = words('and|but|so|because|also|then|which|that|aur|lekin|par|toh|to|kyunki|isliye|phir|matlab|yaani|yani|accha|achha|acha|haan|bilkul|wahi|और|लेकिन|पर|तो|क्योंकि|इसलिए|फिर|मतलब|यानी|अच्छा|हाँ|हां|बिल्कुल|वही', true);
   var BACKREF = words('as i said|like i said|earlier|that one|this one|jaise maine kaha|pehle bataya|wahi|जैसा मैंने कहा|पहले बताया|वही');
   var ENDS = /[.!?।॥۔؟…]["'”’)\]]*\s*$/;
 
@@ -301,6 +343,7 @@
     trimEnds: trimEnds,
     tightenPlan: tightenPlan,
     sentenceCues: sentenceCues,
+    momentLines: momentLines,
     hookScore: hookScore,
     localHighlights: localHighlights,
     titleFrom: titleFrom,
